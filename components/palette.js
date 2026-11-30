@@ -19,7 +19,9 @@
     { t: 'Add a job', ic: 'plus', run: () => openAddJob() },
     { t: 'Overdue jobs', ic: 'alert', run: () => filterAndGo('overdue') },
     { t: 'Jobs due this week', ic: 'calendar', run: () => { showPage('jobs'); clearJobFilters(); toggleQuickFilter('week'); } },
-    { t: 'Export a JSON backup', ic: 'export', run: () => exportData() },
+    { t: 'Export a JSON backup', ic: 'export', run: () => openBackupDialog() },
+    { t: 'Sync now', ic: 'rework', run: () => jtSync.syncNow(), when: () => !!jtSync.state.user },
+    { t: 'Turn automatic sync on / off', ic: 'cloud', run: () => jtSync.setAuto(!jtSync.state.auto), when: () => !!jtSync.state.user },
     { t: 'Switch light / dark theme', ic: 'moon', run: () => toggleTheme() },
   ];
   function build(q) {
@@ -39,9 +41,9 @@
         showPage('jobs'); clearJobFilters(); document.getElementById('jobSearch').value = q; renderJobsPage(); updateClearBtn(); } });
       JT.persons.filter(p => p.name.toLowerCase().includes(q)).slice(0, 3).forEach(p => out.push({ kind: 'Person', ic: 'users', t: p.name, s: `${p.location} · ${p.position || 'NA'} · show their jobs`, run: () => filterByPerson(p.name) }));
       PAGES.filter(([, n]) => n.toLowerCase().includes(q)).forEach(([id, n, i]) => out.push({ kind: 'Page', ic: i, t: n, s: 'Go to page', run: () => showPage(id) }));
-      ACTIONS.filter(a => a.t.toLowerCase().includes(q)).forEach(a => out.push({ kind: 'Action', ic: a.ic, t: a.t, run: a.run }));
+      ACTIONS.filter(a => (!a.when || a.when()) && a.t.toLowerCase().includes(q)).forEach(a => out.push({ kind: 'Action', ic: a.ic, t: a.t, run: a.run }));
     } else {
-      ACTIONS.forEach(a => out.push({ kind: 'Action', ic: a.ic, t: a.t, run: a.run }));
+      ACTIONS.filter(a => !a.when || a.when()).forEach(a => out.push({ kind: 'Action', ic: a.ic, t: a.t, run: a.run }));
       PAGES.forEach(([id, n, i]) => out.push({ kind: 'Page', ic: i, t: n, s: 'Go to page', run: () => showPage(id) }));
     }
     return out;

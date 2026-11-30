@@ -22,7 +22,8 @@ const jtSync = (() => {
     configured: false, fb: null, auth: null, db: null, user: null,
     status: 'off', error: '', lastSynced: null,
     unsub: null, pushing: false, pushAgain: false, timer: null, retry: null,
-    changeCounter: 0, linking: false
+    changeCounter: 0, linking: false,
+    auto: true   // automatic sync (live updates + upload after each change); "Sync now" works either way
   };
 
   /* ── small helpers ── */
@@ -49,6 +50,10 @@ const jtSync = (() => {
   const dirtyKey = () => 'jt_sync_dirty:' + S.user.uid;
   const getRev = () => Number(ls.get(revKey()) || 0);
   const isDirty = () => ls.get(dirtyKey()) === '1';
+  S.auto = ls.get('jt_sync_auto') !== '0';
+  // Status to show when nothing is running: with automatic sync off, say so
+  const idleStatus = () => isDirty() ? (S.auto ? 'pending' : 'paused') : 'synced';
+  const startListening = () => { if(S.auto) listen(); };
 
   // The synced dataset: exactly the backup/storage schema, fixed key order
   const canon = d => { const o = {}; SYNC_KEYS.forEach(k => { o[k] = d[k]; }); return jtNormalize(o); };
@@ -198,16 +203,16 @@ const jtSync = (() => {
       } else {
         S.pushAgain = true; // more edits arrived meanwhile: push again (merges cleanly)
       }
-      setStatus(isDirty() ? 'pending' : 'synced');
+      setStatus(idleStatus());
     } catch(e) {
       console.warn('Sync push failed', e);
       const offline = navigator.onLine === false || /unavailable|network|offline/i.test(e.code || e.message || '');
       setStatus(offline ? 'offline' : 'error', offline ? '' : friendlyError(e));
       clearTimeout(S.retry);
-      S.retry = setTimeout(() => push(), offline ? 20000 : 30000);
+      if(S.auto) S.retry = setTimeout(() => push(), offline ? 20000 : 30000);
     } finally {
       S.pushing = false;
-      if(S.pushAgain) { S.pushAgain = false; setTimeout(() => push(), 50); }
+      if(S.pushAgain) { S.pushAgain = false; if(S.auto || S.manual) setTimeout(() => push(), 50); }
       else if(S.skipped) {
         const m = S.skipped; S.skipped = null;
         if(m.rev > getRev()) { if(isDirty()) push(); else pull(m); }
@@ -244,6 +249,7 @@ const jtSync = (() => {
       const meta = snap.data();
       if(S.pushing) { S.skipped = meta; return; }  // an upload is in progress; re-checked when it finishes
       if(meta.rev === getRev()) { if(!isDirty() && S.status !== 'synced' && !S.pushing) setStatus('synced'); return; }
+      if(!S.auto) return;
       if(isDirty()) push(); else pull(meta);
     }, err => { console.warn('Sync listener', err); setStatus(navigator.onLine === false ? 'offline' : 'error', friendlyError(err)); });
   }
@@ -264,7 +270,7 @@ const jtSync = (() => {
     }
     if(meta && same(remote, JT)) {               // already identical
       await baseSet(remote); ls.set(revKey(), String(meta.rev));
-      S.linking = false; listen(); setStatus('synced');
+      S.linking = false; startListening(); setStatus('synced');
       return;
     }
     showLinkChoice(meta, remote);
@@ -276,7 +282,7 @@ const jtSync = (() => {
     if(JT.jobs.length || JT.persons.length) jtSnapshotBeforeImport(JT, 'this device before sync');
     applyLocal(remote);
     await baseSet(remote); ls.set(revKey(), String(meta.rev)); ls.del(dirtyKey());
-    S.linking = false; listen(); setStatus('synced');
+    S.linking = false; startListening(); setStatus('synced');
     if(typeof renderSettingsInfo === 'function') renderSettingsInfo();
     showToast(`Loaded ${remote.jobs.length} jobs from your account. Your previous data on this device can be restored from Settings.`, 'ok');
   }
@@ -285,7 +291,7 @@ const jtSync = (() => {
     S.linking = false;
     ls.set(dirtyKey(), '1');
     await push({ force: true });
-    listen();
+    startListening();
     if(S.status === 'synced') showToast(`Uploaded ${JT.jobs.length} jobs to your account`, 'ok');
   }
   function cancelLink() {
@@ -365,6 +371,7 @@ const jtSync = (() => {
     if(!user) { if(S.unsub) { S.unsub(); S.unsub = null; } setStatus('signed-out'); return; }
     const last = ls.get('jt_sync_last'); if(last) S.lastSynced = new Date(last);
     if(!ls.get(revKey())) { await linkDevice(); return; }
+    if(!S.auto) { setStatus(idleStatus()); return; }
     listen();
     if(isDirty()) push(); else setStatus('synced');
   }
@@ -403,9 +410,9 @@ const jtSync = (() => {
     if(!S.configured) { setStatus('off'); return; }
     setStatus('connecting');
     init();
-    window.addEventListener('online', () => { if(!S.user) return; if(isDirty()) push(); else listen(); });
-    window.addEventListener('offline', () => { if(S.user) setStatus('offline'); });
-    document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && S.user && isDirty()) push(); });
+    window.addEventListener('online', () => { if(!S.user || !S.auto) return; if(isDirty()) push(); else listen(); });
+    window.addEventListener('offline', () => { if(S.user && S.auto) setStatus('offline'); });
+    document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && S.user && S.auto && isDirty()) push(); });
   }
 
   /* ── called by save() in app.js after every local change ── */
@@ -413,18 +420,45 @@ const jtSync = (() => {
     if(!S.user || S.linking) return;
     S.changeCounter++;
     ls.set(dirtyKey(), '1');
+    if(!S.auto) { if(S.status !== 'paused' && !S.pushing) setStatus('paused'); return; }   // kept for "Sync now"
     setStatus('pending');
     clearTimeout(S.timer);
     S.timer = setTimeout(() => push(), 1200);
   }
 
-  function syncNow() {
+  // Upload this device's changes and download other devices' changes, whether automatic sync is on or off
+  async function syncNow() {
     if(!S.user) { openSyncSignIn(); return; }
-    if(isDirty()) push();
-    else { setStatus('syncing'); S.fb.getDoc(metaRef()).then(s => { if(s.exists() && s.data().rev !== getRev()) pull(s.data()); else setStatus('synced'); }).catch(e => setStatus('error', friendlyError(e))); }
+    if(S.linking || S.pushing) return;
+    if(navigator.onLine === false) { showToast('You are offline. Sync when you are back online.', 'err'); return; }
+    clearTimeout(S.timer);
+    S.manual = true;
+    try {
+      if(isDirty()) { await push(); return; }           // push also brings in changes from other devices
+      setStatus('syncing');
+      const snap = await S.fb.getDoc(metaRef());
+      if(snap.exists() && snap.data().rev !== getRev()) await pull(snap.data());
+      else setStatus('synced');
+    } catch(e) { setStatus('error', friendlyError(e)); }
+    finally { S.manual = false; if(S.status === 'synced') showToast('Sync complete', 'ok'); }
   }
 
-  return { start, localChanged, signIn, signOut: () => signOutUser(false), resetPassword, syncNow, chooseCloud, chooseDevice, cancelLink, state: S, merge, deviceName };
+  // Automatic sync on/off (remembered on this device)
+  function setAuto(on) {
+    S.auto = !!on;
+    ls.set('jt_sync_auto', S.auto ? '1' : '0');
+    clearTimeout(S.timer); clearTimeout(S.retry);
+    if(!S.auto) {
+      if(S.unsub) { S.unsub(); S.unsub = null; }
+      if(S.user) setStatus(idleStatus()); else renderSyncUI();
+      showToast('Automatic sync is off. Use "Sync now" when you want to sync.');
+    } else {
+      if(S.user && !S.linking) { listen(); if(isDirty()) push(); else syncNow(); } else renderSyncUI();
+      showToast('Automatic sync is on', 'ok');
+    }
+  }
+
+  return { start, localChanged, setAuto, signIn, signOut: () => signOutUser(false), resetPassword, syncNow, chooseCloud, chooseDevice, cancelLink, state: S, merge, deviceName };
 })();
 
 /* ── UI (topbar button + Settings card) ── */
@@ -433,23 +467,37 @@ function openSyncSignIn() {
   document.getElementById('syncSignInError').textContent = '';
   openModal('syncModal');
 }
+function openSyncSettings() {
+  showPage('settings');
+  setTimeout(() => document.getElementById('syncCard')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50);
+}
+// Top bar sync button: a small menu with "Sync now" and the automatic-sync switch
 function onSyncButton() {
-  const st = jtSync.state.status;
-  if(st === 'signed-out') openSyncSignIn();
-  else { showPage('settings'); setTimeout(() => document.getElementById('syncCard')?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50); }
+  const S = jtSync.state, btn = document.getElementById('syncBtn');
+  if(S.status === 'signed-out' || !S.user) { openSyncSignIn(); return; }
+  const open = document.getElementById('rowMenu');
+  if(open && open._btn === btn) { closeRowMenu(); return; }
+  jtShowMenu(btn, [
+    { key: 'sync-now', icon: 'rework', text: 'Sync now', run: 'jtSync.syncNow()' },
+    { key: 'sync-auto', icon: 'cloud', text: 'Automatic sync', checked: S.auto, run: `jtSync.setAuto(${!S.auto})` },
+    { key: 'sync-settings', icon: 'settings', text: 'Sync settings', run: 'openSyncSettings()' }
+  ], 'Sync');
 }
 
 function renderSyncUI() {
   const S = jtSync.state;
   const labels = {
     off: 'Sync not set up', connecting: 'Connecting…', 'signed-out': 'Sync off — sign in',
-    syncing: 'Syncing…', synced: 'Synced', pending: 'Saving…', offline: 'Offline — will sync', error: 'Sync problem'
+    syncing: 'Syncing…', synced: S.auto ? 'Synced' : 'Synced · auto off', pending: 'Saving…', paused: 'Not synced · auto off',
+    offline: S.auto ? 'Offline — will sync' : 'Offline', error: 'Sync problem'
   };
   const btn = document.getElementById('syncBtn');
   if(btn) {
     btn.hidden = S.status === 'off';
     btn.dataset.state = S.status;
-    btn.setAttribute('aria-label', labels[S.status] + (S.lastSynced && S.status === 'synced' ? `, last synced ${S.lastSynced.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}` : '') + '. Sync settings');
+    btn.dataset.auto = S.auto ? 'on' : 'off';
+    btn.setAttribute('aria-haspopup', S.user ? 'menu' : 'dialog');
+    btn.setAttribute('aria-label', labels[S.status] + (S.lastSynced && S.status === 'synced' ? `, last synced ${S.lastSynced.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}` : '') + (S.user ? '. Sync now or turn automatic sync on/off' : '. Sign in to sync'));
     btn.title = labels[S.status];
     const t = btn.querySelector('.sync-label'); if(t) t.textContent = labels[S.status];
   }
@@ -463,13 +511,17 @@ function renderSyncUI() {
       ${S.error ? `<p class="field-error">${esc(S.error)}</p>` : ''}
       <div class="btn-row"><button type="button" class="btn btn-primary" onclick="openSyncSignIn()"><svg class="ic" aria-hidden="true"><use href="#i-cloud"/></svg>Sign in to sync</button></div>`;
   } else {
-    const cls = { synced:'ok', syncing:'info', pending:'info', connecting:'info', offline:'warn', error:'warn' }[S.status] || 'info';
+    const cls = { synced:'ok', syncing:'info', pending:'info', paused:'warn', connecting:'info', offline:'warn', error:'warn' }[S.status] || 'info';
     const icon = cls === 'ok' ? 'check-circle' : cls === 'warn' ? 'alert' : 'cloud';
     card.innerHTML = `<ul class="status-list">
         <li class="${cls}"><svg class="ic" aria-hidden="true"><use href="#i-${icon}"/></svg><span><strong>${labels[S.status]}</strong>${S.error ? ' — ' + esc(S.error) : ''}</span></li>
         <li class="info"><svg class="ic" aria-hidden="true"><use href="#i-users"/></svg><span>Signed in as <strong>${esc(S.user.email || '')}</strong> on this ${esc(jtSync.deviceName)}</span></li>
         <li class="info"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span>Last synced: ${time(S.lastSynced)}</span></li>
       </ul>
+      <label class="switch-row" for="syncAutoSwitch">
+        <span><strong>Automatic sync</strong><span class="settings-meta">${S.auto ? 'On: changes upload by themselves and other devices\' changes appear live.' : 'Off: nothing syncs in the background (faster on slow devices). Tap <strong>Sync now</strong> when you want to sync.'}</span></span>
+        <input type="checkbox" role="switch" class="switch" id="syncAutoSwitch" ${S.auto ? 'checked' : ''} onchange="jtSync.setAuto(this.checked)">
+      </label>
       <div class="btn-row">
         <button type="button" class="btn" onclick="jtSync.syncNow()"><svg class="ic" aria-hidden="true"><use href="#i-rework"/></svg>Sync now</button>
         <button type="button" class="btn btn-ghost" onclick="jtSync.signOut()">Sign out</button>

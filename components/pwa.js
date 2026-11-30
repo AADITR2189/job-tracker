@@ -9,7 +9,7 @@
    • Periodic background sync (where supported) to check for updates
    ════════════════════════════════════════════════════════════════════ */
 
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.6.0';
 let _deferredInstall = null;
 let _swReg = null;
 let _updateRequested = false;

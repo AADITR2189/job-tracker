@@ -33,6 +33,8 @@ const expected = withPersonLocations(input);
 
 // Imports replace all data, so v2 asks in its own confirmation window: press its OK button
 async function acceptInAppConfirms(p) {
+  // Import asks Merge or Replace: these tests check the classic Replace import
+  try { await p.check('#importModal:not(.hidden) input[name="impMode"][value="replace"]', { timeout: 3000 }); await p.click('#importGo'); await p.waitForTimeout(200); } catch(e) {}
   for(let i = 0; i < 3; i++) {
     try { await p.click('#jtConfirm:not(.hidden) #jtConfirmOk', { timeout: 1500 }); await p.waitForTimeout(200); } catch(e) { break; }
   }
