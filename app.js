@@ -655,10 +655,19 @@ function openRowMenu(id, btn) {
   if(j.status === 'complete') items.push(['qc', 'check', 'Change QC', `openChangeQC(${id})`]);
   else if(j.status !== 'hold') items.push(['hold', 'pause', j.holdStartDate ? 'Manage hold' : 'Put on hold', `openHold(${id})`]);
   items.push(['copy', 'copy', 'Copy to a new job', `duplicateJob(${id})`], ['share', 'share', 'Share with another person', `openShareJob(${id})`], ['del', 'trash', 'Delete', `deleteJob(${id})`]);
+  jtShowMenu(btn, items.map(([key, icon, text, run]) => ({ key, icon, text, run, danger: key === 'del' })),
+    `Actions for ${j.jobNumber || 'job'} ${j.vesselName || ''}`.trim());
+}
+// A small menu anchored to a button (job row "More", top bar sync). Items: {key, icon, text, run, danger, checked}
+function jtShowMenu(btn, items, label) {
+  closeRowMenu(true);
   const m = document.createElement('div');
   m.className = 'menu row-menu'; m.id = 'rowMenu'; m.setAttribute('role', 'menu');
-  m.setAttribute('aria-label', `Actions for ${j.jobNumber || 'job'} ${j.vesselName || ''}`.trim());
-  m.innerHTML = items.map(([k, icn, t, fn]) => `<button type="button" role="menuitem" class="menu-item${k === 'del' ? ' is-danger' : ''}" data-act="${k}" onclick="closeRowMenu(true);${fn}">${ic(icn)}<span>${t}</span></button>`).join('');
+  m.setAttribute('aria-label', label);
+  m.innerHTML = items.map(it => {
+    const sw = typeof it.checked === 'boolean';
+    return `<button type="button" role="${sw ? 'menuitemcheckbox' : 'menuitem'}"${sw ? ` aria-checked="${it.checked}"` : ''} class="menu-item${it.danger ? ' is-danger' : ''}" data-act="${it.key}" onclick="closeRowMenu(true);${it.run}">${ic(it.icon)}<span>${it.text}</span>${sw ? `<span class="menu-switch" aria-hidden="true"></span>` : ''}</button>`;
+  }).join('');
   document.body.appendChild(m);
   // Place under the button (or above when there is no room), growing out of the button
   const r = btn.getBoundingClientRect(), mh = m.offsetHeight, mw = m.offsetWidth;
@@ -691,7 +700,7 @@ function closeRowMenu(chosen) {
   m.remove();
   if(btn) { btn.setAttribute('aria-expanded', 'false'); if(!chosen && document.contains(btn)) btn.focus({ preventScroll: true }); }
 }
-document.addEventListener('pointerdown', e => { const m = document.getElementById('rowMenu'); if(m && !m.contains(e.target) && !e.target.closest('.act-more')) closeRowMenu(true); }, true);
+document.addEventListener('pointerdown', e => { const m = document.getElementById('rowMenu'); if(m && !m.contains(e.target) && !e.target.closest('.act-more, .sync-btn')) closeRowMenu(true); }, true);
 window.addEventListener('resize', () => closeRowMenu(true));
 // Close on scroll only when the button has really moved: a scroll event can arrive just after the
 // menu opened, for a scroll that finished before it (e.g. a tap right after the list stopped moving).
@@ -2882,12 +2891,27 @@ function doImport(evt){
         when && !isNaN(when) ? `Backup date: ${when.toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})}` : 'Backup date: not recorded (older version)',
         `Contains: ${sm.upcoming} upcoming · ${sm.holidays} holidays · ${sm.workingDays} working days · ${sm.personLeaveDays} leave days`,
       ];
+      const partial = !!(d.backupScope && d.backupScope.type === 'status');
+      if(partial) lines.push(`Partial backup: ${(d.backupScope.statuses||[]).join(', ')} jobs only`);
       if(check.warnings.length) lines.push('', 'Notes:', ...check.warnings.map(w=>'• '+w));
-      lines.push('', 'This will REPLACE all current data.', 'A safety copy of your current data is kept — you can undo this from Settings.');
-      if(!(await jtConfirm(lines.slice(2).join('\n'), { title: lines[0], ok: 'Replace my data', danger: true })))return;
+      const mode = await jtChooseImportMode(lines[0], lines.slice(2).join('\n'), partial);
+      if(!mode) return;
 
       if(JT.jobs.length || JT.persons.length) {
         if(!jtSnapshotBeforeImport(JT, f.name) && !(await jtConfirm('Export a backup first if you may need it. Continue with the import anyway?', { title: 'Not enough space for a safety copy', ok: 'Import anyway', danger: true }))) return;
+      }
+
+      if(mode === 'merge') {
+        const st = jtMergeBackup(JT, d);
+        jtNormalize(JT);
+        save();renderAll();renderSettingsInfo();
+        const parts = [`${st.added} new job${st.added===1?'':'s'} added`];
+        if(st.updated) parts.push(`${st.updated} updated`);
+        if(st.same + st.kept) parts.push(`${st.same + st.kept} already in the app`);
+        if(st.persons) parts.push(`${st.persons} new person${st.persons===1?'':'s'}`);
+        if(st.upcoming) parts.push(`${st.upcoming} upcoming`);
+        showToast('Merged: ' + parts.join(' · '),'ok');
+        return;
       }
 
       JT = {jobs:d.jobs||[],persons:d.persons||[],upcomingJobs:d.upcomingJobs||[],

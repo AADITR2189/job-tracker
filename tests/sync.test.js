@@ -100,6 +100,32 @@ const until = async (p, fn, arg, ms = 15000) => { try { await p.waitForFunction(
   ok('after reload: signed in & synced without asking again', await until(ph.p, () => jtSync.state.status === 'synced') && await ph.p.evaluate(() => document.getElementById('syncLinkModal').classList.contains('hidden')));
   ok('export format unchanged with sync on', await ph.p.evaluate(() => { let t; const o = URL.createObjectURL; URL.createObjectURL = b => { t = b; return o.call(URL, b); }; HTMLAnchorElement.prototype.click = function(){}; exportData(); return t.text(); }).then(txt => Object.keys(JSON.parse(txt)).join() === 'jobs,persons,upcomingJobs,holidays,workingDays,personHolidays,compensationWorkingDays,exportDate'));
 
+  // 7b) Automatic sync off: nothing moves until "Sync now"; turning it back on syncs again
+  await ph.p.click('#syncBtn'); await ph.p.waitForSelector('#rowMenu [data-act="sync-auto"]');
+  ok('top bar sync menu has Sync now + Automatic sync (on)', await ph.p.isVisible('#rowMenu [data-act="sync-now"]') && await ph.p.getAttribute('#rowMenu [data-act="sync-auto"]', 'aria-checked') === 'true');
+  await ph.p.click('#rowMenu [data-act="sync-auto"]'); await ph.p.waitForTimeout(300);
+  ok('automatic sync turned off (remembered)', await ph.p.evaluate(() => !jtSync.state.auto && localStorage.getItem('jt_sync_auto') === '0' && !jtSync.state.unsub));
+  const tgt = (await jobs(pc.p))[2].id;
+  await pc.p.evaluate(id => { JT.jobs.find(j => j.id === id).remark = 'from PC while phone auto off'; save(); }, tgt);
+  await until(pc.p, () => jtSync.state.status === 'synced');
+  await ph.p.evaluate(id => { JT.jobs.find(j => j.id === id).remark = 'phone edit, auto off'; save(); }, (await jobs(ph.p))[3].id);
+  await ph.p.waitForTimeout(3000);
+  ok('auto off: phone does not receive PC changes', await ph.p.evaluate(id => JT.jobs.find(j => j.id === id).remark !== 'from PC while phone auto off', tgt));
+  ok('auto off: phone change waits, status says not synced', await state(ph.p) === 'paused' && /auto off/.test(await ph.p.textContent('#syncBtn .sync-label')));
+  ok('auto off: PC did not get the phone change', !(await jobs(pc.p)).some(j => j.remark === 'phone edit, auto off'));
+  await ph.p.click('#syncBtn'); await ph.p.click('#rowMenu [data-act="sync-now"]');
+  ok('Sync now (auto off) uploads and downloads', await until(ph.p, id => JT.jobs.find(j => j.id === id).remark === 'from PC while phone auto off', tgt) && await until(pc.p, () => JT.jobs.some(j => j.remark === 'phone edit, auto off')));
+  ok('auto still off after Sync now', await until(ph.p, () => jtSync.state.status === 'synced' && !jtSync.state.auto && !jtSync.state.unsub));
+  await ph.p.reload(); await ph.p.waitForTimeout(800);
+  ok('auto off survives reload', await until(ph.p, () => jtSync.state.user && !jtSync.state.auto && !jtSync.state.unsub && jtSync.state.status === 'synced'));
+  await pc.p.evaluate(id => { JT.jobs.find(j => j.id === id).remark = 'second PC edit'; save(); }, tgt);
+  await until(pc.p, () => jtSync.state.status === 'synced');
+  await ph.p.evaluate(() => { showPage('settings'); });
+  await ph.p.click('#syncAutoSwitch');
+  ok('turning automatic sync on (Settings switch) catches up', await until(ph.p, id => jtSync.state.auto && JT.jobs.find(j => j.id === id).remark === 'second PC edit', tgt));
+  await pc.p.evaluate(id => { JT.jobs.find(j => j.id === id).remark = 'live again'; save(); }, tgt);
+  ok('…and live updates work again', await until(ph.p, id => JT.jobs.find(j => j.id === id).remark === 'live again', tgt));
+
   // 8) Security: another account cannot read the owner's data
   const st = await device('stranger', { width: 1200, height: 800 }, null);
   await signIn(st.p, 'stranger@example.com');

@@ -14,7 +14,7 @@
      download the new files.
    ════════════════════════════════════════════════════════════════════ */
 
-const CACHE_VERSION = 'v2.5.2';
+const CACHE_VERSION = 'v2.6.0';
 const SHELL_CACHE = `jt-shell-${CACHE_VERSION}`;
 const RUNTIME_CACHE = 'jt-runtime-v1';
 const NOTIFY_CACHE = 'jt-notify';   // small "jobs due" summary written by the page (no job data beyond names)
@@ -30,6 +30,7 @@ const SHELL_ASSETS = [
   'components/empty-state.js',
   'components/pwa.js',
   'components/sync.js',
+  'components/backup.js',
   'components/motion.js',
   'components/drag.js',
   'components/gestures.js',

@@ -61,6 +61,7 @@
 <script src="sync-config.js" defer></script>
 <script src="components/sync.js" defer></script>
 <script src="app.js" defer></script>
+<script src="components/backup.js" defer></script>
 </head>
 <body>
 
@@ -189,7 +190,7 @@
     <div class="sidebar-section drawer-only" role="group" aria-labelledby="sbl-data">
       <div class="sidebar-label" id="sbl-data">Data</div>
       <button type="button" class="sidebar-link" onclick="closeDrawer();triggerImport()"><svg class="ic" aria-hidden="true"><use href="#i-import"/></svg><span>Import backup (JSON)</span></button>
-      <button type="button" class="sidebar-link" onclick="closeDrawer();exportData()"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg><span>Export backup (JSON)</span></button>
+      <button type="button" class="sidebar-link" onclick="closeDrawer();openBackupDialog()"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg><span>Export backup (JSON)</span></button>
       <button type="button" class="sidebar-link" onclick="closeDrawer();showExportMenu()"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg><span>Export to Excel</span></button>
     </div>
   </div>
@@ -217,7 +218,7 @@
     <div class="topbar-right">
       <button type="button" class="sync-btn" id="syncBtn" onclick="onSyncButton()" hidden data-state="off"><span class="sync-ic" aria-hidden="true"><svg class="ic"><use href="#i-cloud"/></svg><svg class="ic sync-spin"><use href="#i-rework"/></svg><svg class="ic sync-ok"><use href="#i-check"/></svg></span><span class="sync-dot" aria-hidden="true"></span><span class="sync-label">Sync</span></button>
       <button type="button" class="btn btn-ghost hide-md" onclick="triggerImport()"><svg class="ic" aria-hidden="true"><use href="#i-import"/></svg>Import</button>
-      <button type="button" class="btn btn-ghost hide-md" onclick="exportData()" title="Export all data as JSON backup"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Export JSON</button>
+      <button type="button" class="btn btn-ghost hide-md" onclick="openBackupDialog()" title="Back up all data, or only some job statuses, as JSON"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Export JSON</button>
       <button type="button" class="btn btn-secondary hide-md" onclick="showExportMenu()" title="Export to Excel"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg>Excel</button>
       <button type="button" class="icon-btn" id="searchBtn" onclick="jtPalette.open()" aria-label="Search jobs (Ctrl+K)" title="Search (Ctrl+K)" aria-keyshortcuts="Control+K"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></button>
       <button type="button" class="icon-btn" id="themeToggle" onclick="toggleTheme()" aria-label="Switch to dark theme"><svg class="ic theme-ic-light" aria-hidden="true"><use href="#i-moon"/></svg><svg class="ic theme-ic-dark" aria-hidden="true"><use href="#i-sun"/></svg></button>
@@ -467,16 +468,16 @@
   <div class="settings-grid">
     <div class="settings-card">
       <h2 class="settings-title"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Export Data</h2>
-      <p class="settings-desc">Download all jobs, persons, upcoming jobs and calendar data as JSON. Use it to back up or move to a new device. The format exactly matches the import format, and older versions of the app can read it.</p>
+      <p class="settings-desc">Download all jobs, persons, upcoming jobs and calendar data as JSON, or only the jobs with chosen statuses (for example completed jobs only). Use it to back up or move to a new device. The format exactly matches the import format, and older versions of the app can read it.</p>
       <p class="settings-meta" id="lastBackupInfo"></p>
       <div class="btn-row">
-        <button type="button" class="btn btn-primary" onclick="exportData()"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Export JSON backup</button>
+        <button type="button" class="btn btn-primary" onclick="openBackupDialog()"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Export JSON backup</button>
         <button type="button" class="btn" onclick="showExportMenu()"><svg class="ic" aria-hidden="true"><use href="#i-table"/></svg>Export to Excel</button>
       </div>
     </div>
     <div class="settings-card">
       <h2 class="settings-title"><svg class="ic" aria-hidden="true"><use href="#i-import"/></svg>Import Data</h2>
-      <p class="settings-desc">Upload a previously exported JSON file. Backups from all earlier versions are supported. <strong>This replaces all current data</strong>, but a safety copy is kept so you can undo it.</p>
+      <p class="settings-desc">Upload a previously exported JSON file. Backups from all earlier versions are supported. Choose <strong>Merge</strong> to add old or partial backups to your current jobs, or <strong>Replace</strong> to load the file instead of your current data. A safety copy is kept so you can undo it.</p>
       <div class="file-drop" id="fileDrop" role="button" tabindex="0" onclick="triggerImport()" ondragover="dropOver(event)" ondragleave="dropLeave(event)" ondrop="dropFile(event)" aria-label="Choose a JSON backup file to import">
         <svg class="ic ic-lg" aria-hidden="true"><use href="#i-import"/></svg>
         <div><strong>Click to choose</strong> or drag &amp; drop your JSON file here</div>
@@ -965,6 +966,30 @@
 </div>
 
 <!-- Confirmation (only for actions that replace data and cannot be undone with the Undo button) -->
+<!-- Backup: full or by job status -->
+<div class="overlay hidden" id="backupModal">
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="backupTitle">
+    <div class="modal-hdr"><div><h2 class="modal-title" id="backupTitle">Export JSON backup</h2><div class="modal-sub">Back up everything, or only some jobs.</div></div><button type="button" class="modal-close" onclick="closeModal('backupModal')" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body stack" id="backupBody"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="closeModal('backupModal')">Cancel</button>
+      <button type="button" class="btn btn-primary" id="backupGo" onclick="runBackup()"><svg class="ic" aria-hidden="true"><use href="#i-export"/></svg>Download full backup</button>
+    </div>
+  </div>
+</div>
+
+<!-- Import: merge or replace -->
+<div class="overlay hidden" id="importModal">
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="importTitle">
+    <div class="modal-hdr"><h2 class="modal-title" id="importTitle">Import</h2><button type="button" class="modal-close" onclick="closeModal('importModal')" aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <div class="modal-body stack" id="importBody"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn" onclick="closeModal('importModal')">Cancel</button>
+      <button type="button" class="btn btn-primary" id="importGo">Merge</button>
+    </div>
+  </div>
+</div>
+
 <div class="overlay hidden" id="jtConfirm">
   <div class="modal modal-sm confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="jtConfirmTitle" aria-describedby="jtConfirmText">
     <div class="modal-hdr"><h2 class="modal-title" id="jtConfirmTitle"></h2></div>
