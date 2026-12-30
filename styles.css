@@ -2333,3 +2333,9 @@ button, [role="button"], a, select, label { touch-action: manipulation; -webkit-
 .backup-status-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .5rem; }
 .backup-status-grid.is-dim { opacity: .6; }
 @media (prefers-reduced-motion: reduce) { .switch::after, .menu-switch::after { transition: none; } }
+
+/* ===== 21. Speed (v2.7.0) ===== */
+/* End-of-list marker: more job rows are added when it nears the screen. Takes no room. */
+.jobs-more { flex: none; height: 1px; margin-top: calc(-1 * var(--s3) - 1px); pointer-events: none; }
+@media (min-width: 1024px) { .jobs-more { margin-top: -1px; } }
+.jobs-compact .jobs-more { margin-top: calc(-1 * var(--s2) - 1px); }
