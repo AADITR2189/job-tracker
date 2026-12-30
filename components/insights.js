@@ -11,7 +11,8 @@
   const DONE = ['complete', 'rework completed'];
   const isOpen = j => !DONE.includes(j.status) && j.status !== 'cancelled';
   const LS = (k, v) => { try { if(v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch(e) { return null; } };
-  const fmtInt = n => Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 1 });
+  const FMT_INT = { maximumFractionDigits: 1 };
+  const fmtInt = n => jtNumFmt(Number(n || 0), FMT_INT);
 
   /* ───────── Shared tooltip (hover + keyboard focus) ───────── */
   const tip = document.createElement('div');

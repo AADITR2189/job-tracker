@@ -72,6 +72,7 @@ window.addEventListener('load', () => {
 });
 
 function save() {
+  _personJobIdx = null;
   syncJobLocations();
   logJobChanges();
   const data = JSON.stringify(JT);
@@ -222,8 +223,26 @@ const today = () => {
   return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 };
 const localDateStr = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-const fmtD = d => { if(!d) return '—'; return new Date(d).toLocaleDateString('en-GB',{day:'2-digit',month:'short'}); };
-const fmtDL = d => { if(!d) return '—'; return new Date(d).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); };
+// Date / number formatters are built once and reused: building one per call was a large
+// share of drawing long lists. Output is exactly the same as toLocale…String(locale, opts).
+const _fmtCache = new Map(), _fmtByOpts = new WeakMap();
+function _fmtFor(kind, locale, opts) {
+  const byOpts = _fmtByOpts.get(opts);
+  if(byOpts && byOpts.k === kind + locale) return byOpts.f;
+  const k = kind + locale + JSON.stringify(opts);
+  let f = _fmtCache.get(k);
+  if(!f) { f = kind === 'n' ? new Intl.NumberFormat(locale, opts) : new Intl.DateTimeFormat(locale, opts); _fmtCache.set(k, f); }
+  if(opts && typeof opts === 'object') _fmtByOpts.set(opts, { k: kind + locale, f });
+  return f;
+}
+function jtDateFmt(date, opts, locale = 'en-GB') {
+  const d = date instanceof Date ? date : new Date(date);
+  return isNaN(d) ? 'Invalid Date' : _fmtFor('d', locale, opts).format(d);
+}
+function jtNumFmt(n, opts, locale = 'en-IN') { return _fmtFor('n', locale, opts).format(n); }
+const _FMT_D = {day:'2-digit',month:'short'}, _FMT_DL = {day:'2-digit',month:'short',year:'numeric'};
+const fmtD = d => { if(!d) return '—'; return jtDateFmt(d, _FMT_D); };
+const fmtDL = d => { if(!d) return '—'; return jtDateFmt(d, _FMT_DL); };
 const addDays = (d,n) => { const x=new Date(d); x.setDate(x.getDate()+n); return x; };
 const isWeekday = d => { const day=new Date(d).getDay(); return day!==0&&day!==6; };
 function weekStart(d) { const x=new Date(d); x.setHours(0,0,0,0); const day=x.getDay(); x.setDate(x.getDate()-(day===0?6:day-1)); return x; }
@@ -292,11 +311,11 @@ function renderAll() {
   // dashboard had already used it — so availability could lag one change behind.
   clearJobDateCache();
   updateSidebarCounts();
-  renderDashboard();
-  // Heavy pages are rebuilt only when visible; showPage() rebuilds them on open.
+  // Pages are rebuilt only when visible; showPage() rebuilds them on open.
+  if(isPageActive('dashboard')) renderDashboard();
   if(isPageActive('jobs')) renderJobsPage();
   if(isPageActive('planning')) renderPlanning();
-  renderUpcoming();
+  if(isPageActive('upcoming')) renderUpcoming();
   if(isPageActive('persons')) renderPersons();
   populatePersonDropdowns();
   populatePersonFilter();
@@ -385,6 +404,7 @@ function showPage(name, btn) {
   if(stBtn) stBtn.style.display = 'none';
   const content = document.getElementById('contentScroll');
   if(content) content.scrollTop = 0;
+  if(name==='dashboard' && !wasActive) renderDashboard();
   if(name==='jobs') renderJobsPage();
   if(name==='planning') renderPlanning();
   if(name==='upcoming') renderUpcoming();
@@ -1109,7 +1129,9 @@ function getFilteredJobs() {
   return jobs;
 }
 
-let _jobRenderToken = 0, _jobRenderFlush = null;
+let _jobRenderToken = 0, _jobRenderFlush = null, _jobRowObserver = null;
+// Printing shows the whole list
+window.addEventListener('beforeprint', () => { if(typeof _jobRenderFlush === 'function') _jobRenderFlush(); });
 const _rowSig = new Map(); // job id → data signature of the row currently on screen
 const _jobSig = j => JSON.stringify(j) + (_expandedJobs.has(j.id) ? '|x' : '') + (_selectedJobs.has(j.id) ? '|s' : '');
 function renderJobsPage() {
@@ -1160,25 +1182,37 @@ function renderJobsPage() {
       <span></span>${th('jobnum','Job #')}${th('vessel','Vessel / Client')}<span>Scope</span>${th('person','Person')}${th('status','Status')}${th('priority','Priority')}${th('target','Target · Progress')}<span class="jh-actions">Actions</span>
     </div>`;
 
-  // Progressive rendering: first rows immediately, the rest in small batches
-  const FIRST = 40, CHUNK = 120;
+  // Rows are drawn in batches as you scroll: the first screenfuls now, more as the end of
+  // the list comes near. A long list no longer puts every row on the page at once.
+  const FIRST = 40, CHUNK = 60;
   const card = j => { _rowSig.set(j.id, _jobSig(j)); return renderJobCard(j, term); };
   if(window.jtJobsPlus && jtJobsPlus.render(wrap, jobs, term, head, card)) return;
+  if(_jobRowObserver) { _jobRowObserver.disconnect(); _jobRowObserver = null; }
   wrap.innerHTML = `<h2 class="sr-only">Job list</h2>` + head + `<div class="jobs-body" id="jobsBody">${jobs.slice(0, FIRST).map(card).join('')}</div>`;
   let i = FIRST;
   const body = document.getElementById('jobsBody');
+  let sentinel = null;
   const appendChunk = n => {
     if(token !== _jobRenderToken || i >= jobs.length) return;
-    body.insertAdjacentHTML('beforeend', jobs.slice(i, i + n).map(card).join(''));
+    (sentinel || body).insertAdjacentHTML(sentinel ? 'beforebegin' : 'beforeend', jobs.slice(i, i + n).map(card).join(''));
     i += n;
+    if(i >= jobs.length && sentinel) { sentinel.remove(); sentinel = null; if(_jobRowObserver) { _jobRowObserver.disconnect(); _jobRowObserver = null; } }
   };
   _jobRenderFlush = () => { while(token === _jobRenderToken && i < jobs.length) appendChunk(CHUNK); };
-  const pump = () => {
-    if(token !== _jobRenderToken || i >= jobs.length) return;
+  if(i >= jobs.length) return;
+  sentinel = document.createElement('div');
+  sentinel.className = 'jobs-more'; sentinel.setAttribute('aria-hidden', 'true');
+  body.appendChild(sentinel);
+  if(!('IntersectionObserver' in window)) { _jobRenderFlush(); return; }
+  const root = document.getElementById('contentScroll');
+  const scrolls = root && root.scrollHeight > root.clientHeight + 1 && getComputedStyle(root).overflowY !== 'visible';
+  _jobRowObserver = new IntersectionObserver(entries => {
+    if(!entries.some(e => e.isIntersecting)) return;
     appendChunk(CHUNK);
-    (window.requestAnimationFrame || setTimeout)(pump);
-  };
-  if(i < jobs.length) (window.requestAnimationFrame || setTimeout)(pump);
+    // Still in view after adding a batch (tall screen)? Check again on the next frame.
+    if(sentinel && _jobRowObserver) { const o = _jobRowObserver, s2 = sentinel; o.unobserve(s2); requestAnimationFrame(() => { if(sentinel === s2 && _jobRowObserver === o) o.observe(s2); }); }
+  }, { root: scrolls ? root : null, rootMargin: '0px 0px 1500px 0px' });
+  _jobRowObserver.observe(sentinel);
 }
 // Make sure every row exists (e.g. before scrolling to a specific job)
 function flushJobRender() { if(typeof _jobRenderFlush === 'function') _jobRenderFlush(); }
@@ -1234,26 +1268,62 @@ function getPlanDates() {
 function planShift(n) { planWeekOffset += n * (planRange === '2week' ? 2 : 1); renderPlanning(); }
 function planToday() { planWeekOffset = 0; renderPlanning(); }
 
+// ── Fast calendar lookups ──
+// Day-of-week per date string never changes, so it is remembered for good.
+var _dowCache = new Map();
+function _dow(dateStr) {
+  let d = _dowCache.get(dateStr);
+  if(d === undefined) {
+    const p = dateStr.split('-');
+    d = new Date(+p[0], +p[1]-1, +p[2]).getDay();
+    if(_dowCache.size > 20000) _dowCache.clear();
+    _dowCache.set(dateStr, d);
+  }
+  return d;
+}
+// Holiday / working-day lists are looked up as Sets. Each Set is rebuilt as soon as
+// its list is replaced or changes length, so edits are seen at once even outside renderAll().
+var _calEpoch = 0;
+var _calSets = new WeakMap();
+function _calSet(arr) {
+  if(!Array.isArray(arr) || !arr.length) return null;
+  let c = _calSets.get(arr);
+  if(!c || c.len !== arr.length) { c = { len: arr.length, set: new Set(arr) }; _calSets.set(arr, c); _calEpoch++; }
+  return c.set;
+}
+// Next calendar day as a date string (pure, remembered)
+var _nextDayCache = new Map();
+function _nextDay(ds) {
+  let n = _nextDayCache.get(ds);
+  if(n === undefined) {
+    const p = ds.split('-');
+    n = localDateStr(new Date(+p[0], +p[1]-1, +p[2] + 1));
+    if(_nextDayCache.size > 20000) _nextDayCache.clear();
+    _nextDayCache.set(ds, n);
+  }
+  return n;
+}
+
 // Is this date a working day for this person?
 function isWorkingDayForPerson(dateStr, personName) {
-  const p = dateStr.split('-');
-  const date = new Date(parseInt(p[0]), parseInt(p[1])-1, parseInt(p[2]));
-  const day = date.getDay(); // 0=Sun, 6=Sat
-  const isSat = day === 6;
-  const isSun = day === 0;
-  const isWeekend = isSat || isSun;
+  const day = _dow(dateStr); // 0=Sun, 6=Sat
+  const isWeekend = day === 6 || day === 0;
 
   // 1. Compensation working day for this person? Always works (highest priority)
-  if(JT.compensationWorkingDays?.[personName]?.includes(dateStr)) return true;
+  const comp = _calSet(JT.compensationWorkingDays?.[personName]);
+  if(comp && comp.has(dateStr)) return true;
 
   // 2. Global holiday? Nobody works
-  if(JT.holidays?.includes(dateStr)) return false;
+  const hol = _calSet(JT.holidays);
+  if(hol && hol.has(dateStr)) return false;
 
   // 3. Person-specific holiday? This person is off
-  if(JT.personHolidays?.[personName]?.includes(dateStr)) return false;
+  const ph = _calSet(JT.personHolidays?.[personName]);
+  if(ph && ph.has(dateStr)) return false;
 
   // 4. Mandatory working day for all (e.g. compulsory Saturday)?
-  if(JT.workingDays?.includes(dateStr)) return true;
+  const wd = _calSet(JT.workingDays);
+  if(wd && wd.has(dateStr)) return true;
 
   // 5. Regular weekend? Off
   if(isWeekend) return false;
@@ -1272,54 +1342,69 @@ function isWorkingDayGlobal(dateStr) {
   return !isWeekend;
 }
 
-// Cache for getJobWorkingDates — reset each renderPlanning call
-let _jobDateCache = {};
-function clearJobDateCache() { _jobDateCache = {}; }
+// Cache for getJobWorkingDates. An entry is reused only while every input that decides
+// it is unchanged: the job's dates, days, % and hold, today's date, and the holiday calendar.
+var _jobDateCache = new Map();
+var _jobDateCalSig = "";
+function _calendarSig() {
+  // Touch every list the person lookups read, so a changed list bumps _calEpoch
+  _calSet(JT.holidays); _calSet(JT.workingDays);
+  const ph = JT.personHolidays || {}, cw = JT.compensationWorkingDays || {};
+  for(const k in ph) _calSet(ph[k]);
+  for(const k in cw) _calSet(cw[k]);
+  return _calEpoch + '|' + today();
+}
+function clearJobDateCache() {
+  _personJobIdx = null;
+  const sig = _calendarSig();
+  if(sig !== _jobDateCalSig) { _jobDateCache.clear(); _jobDateCalSig = sig; }
+}
 
 // Get the actual working dates a job occupies for a specific person
 // Returns a Set of date strings the job is active on
 function getJobWorkingDates(job, personName) {
-  const cacheKey = job.id + '|' + personName;
-  if(_jobDateCache[cacheKey]) return _jobDateCache[cacheKey];
   const start = job.startDate || job.plannedStartDate;
   if(!start || !job.daysRequired) return new Set();
+  const cacheKey = job.id + '|' + personName;
+  const inputs = start + '|' + job.daysRequired + '|' + (job.completionPercentage || 0) + '|' + (job.holdStartDate || '') + '|' + (job.holdDays || '') + '|' + _calendarSig();
+  const hit = _jobDateCache.get(cacheKey);
+  if(hit && hit.inputs === inputs) return hit.set;
 
   // Carry-forward: remaining days based on completion %
   const pct = job.completionPercentage || 0;
   const perDayPct = 100 / job.daysRequired;
   let daysElapsed = 0;
   const todayStr = today();
-  const sp2 = start.split('-');
-  let dd = new Date(+sp2[0],+sp2[1]-1,+sp2[2]); dd.setHours(0,0,0,0);
-  const tp = todayStr.split('-');
-  const todayD = new Date(+tp[0],+tp[1]-1,+tp[2]); todayD.setHours(0,0,0,0);
-  while(dd <= todayD) { if(isWorkingDayForPerson(localDateStr(dd), personName)) daysElapsed++; dd.setDate(dd.getDate()+1); }
+  // Count working days from the start up to today (stops early once all days are used)
+  for(let ds = localDateStr(new Date(+start.split('-')[0], +start.split('-')[1]-1, +start.split('-')[2])), n = 0;
+      ds <= todayStr && daysElapsed < job.daysRequired && n < 5000; ds = _nextDay(ds), n++) {
+    if(isWorkingDayForPerson(ds, personName)) daysElapsed++;
+  }
   daysElapsed = Math.min(daysElapsed, job.daysRequired);
   const effectiveDays = daysElapsed + Math.ceil((100 - pct) / perDayPct);
 
+  let holdEnd = null;
+  if(job.holdStartDate && job.holdDays) {
+    const hp = job.holdStartDate.split('-');
+    holdEnd = localDateStr(new Date(+hp[0], +hp[1]-1, +hp[2] + job.holdDays));
+  }
   const workDates = [];
   const sp = start.split('-');
-  let d = new Date(parseInt(sp[0]), parseInt(sp[1])-1, parseInt(sp[2]));
-  d.setHours(0,0,0,0);
+  let ds = localDateStr(new Date(parseInt(sp[0]), parseInt(sp[1])-1, parseInt(sp[2])));
   let safety = 0;
   while(workDates.length < effectiveDays && safety < 365) {
-    const ds = localDateStr(d);
     // Skip held dates — planning resumes after hold period
     let isHeld = false;
     if(job.holdStartDate && ds >= job.holdStartDate) {
-      if(!job.holdDays) { isHeld = true; }
-      else {
-        const hp=job.holdStartDate.split('-');
-        const hEnd=new Date(+hp[0],+hp[1]-1,+hp[2]); hEnd.setDate(hEnd.getDate()+job.holdDays);
-        if(ds <= localDateStr(hEnd)) isHeld = true;
-      }
+      if(!job.holdDays) isHeld = true;
+      else if(ds <= holdEnd) isHeld = true;
     }
-    if(isWorkingDayForPerson(ds, personName) && !isHeld) workDates.push(ds);
-    d.setDate(d.getDate() + 1);
+    if(!isHeld && isWorkingDayForPerson(ds, personName)) workDates.push(ds);
+    ds = _nextDay(ds);
     safety++;
   }
   const result = new Set(workDates);
-  _jobDateCache[cacheKey] = result;
+  _jobDateCache.set(cacheKey, { inputs, set: result });
   return result;
 }
 
@@ -1339,14 +1424,40 @@ function getUpcomingWorkingDates(u, personName) {
   return new Set(dates);
 }
 
+// Per-person lists of the jobs that can appear on their days. Built on first use and
+// dropped when the current task ends, so it is only shared by one drawing pass
+// (e.g. the Planning grid asks once per person per day) and never goes stale.
+var _personJobIdx = null;
+function _personJobIndex() {
+  if(_personJobIdx) return _personJobIdx;
+  const own = new Map(), shared = new Map(), up = new Map();
+  const push = (m, k, v) => { let a = m.get(k); if(!a) m.set(k, a = []); a.push(v); };
+  JT.jobs.forEach(j => {
+    if(['complete','rework completed','cancelled'].includes(j.status)) return;
+    if(j.personInCharge) push(own, j.personInCharge, j);
+    if(j.sharedJobDetails && j.sharedJobDetails.length > 0) {
+      const seen = new Set();
+      j.sharedJobDetails.forEach(s => { if(s && s.personName && !seen.has(s.personName)) { seen.add(s.personName); push(shared, s.personName, j); } });
+    }
+  });
+  (JT.upcomingJobs || []).forEach(u => { if(u.personInCharge && u.plannedStartDate && u.daysRequired) push(up, u.personInCharge, { u, dates: null }); });
+  _personJobIdx = { own, shared, up };
+  queueMicrotask(() => { _personJobIdx = null; });
+  return _personJobIdx;
+}
+
 function getJobsForPersonOnDate(personName, dateStr) {
   if(!isWorkingDayForPerson(dateStr, personName)) return [];
 
   const results = [];
+  const idx = _personJobIndex();
+  const mine = idx.own.get(personName) || [], theirs = idx.shared.get(personName) || [];
+  const isMine = new Set(mine);
+  const sharedSet = new Set(theirs);
 
-  // Regular jobs
-  JT.jobs.forEach(j => {
-    if(['complete','rework completed','cancelled'].includes(j.status)) return;
+  // Regular jobs (kept in the same order as the job list)
+  const cands = mine.length && theirs.length ? JT.jobs.filter(j => isMine.has(j) || sharedSet.has(j)) : (mine.length ? mine : theirs);
+  cands.forEach(j => {
     if(j.personInCharge === personName) {
       const start = j.startDate || j.plannedStartDate;
       if(!start) return;
@@ -1354,24 +1465,18 @@ function getJobsForPersonOnDate(personName, dateStr) {
       return;
     }
     // Shared
-    if(j.sharedJobDetails && j.sharedJobDetails.length > 0) {
-      const share = j.sharedJobDetails.find(s => s.personName === personName);
-      if(share && share.startDate && share.endDate &&
-         dateStr >= share.startDate && dateStr <= share.endDate) {
-        results.push(j);
-      }
+    const share = j.sharedJobDetails.find(s => s.personName === personName);
+    if(share && share.startDate && share.endDate &&
+       dateStr >= share.startDate && dateStr <= share.endDate) {
+      results.push(j);
     }
   });
 
   // Upcoming jobs — show in planning if assigned + plannedStartDate + days set
-  if(JT.upcomingJobs) {
-    JT.upcomingJobs.forEach(u => {
-      if(u.personInCharge !== personName) return;
-      if(!u.plannedStartDate || !u.daysRequired) return;
-      if(getUpcomingWorkingDates(u, personName).has(dateStr))
-        results.push({...u, _isUpcoming:true});
-    });
-  }
+  (idx.up.get(personName) || []).forEach(e => {
+    if(!e.dates) e.dates = getUpcomingWorkingDates(e.u, personName);
+    if(e.dates.has(dateStr)) results.push({...e.u, _isUpcoming:true});
+  });
 
   return results;
 }
@@ -1524,7 +1629,7 @@ function renderPlanning() {
     const isWeekend = d.getDay() === 0 || d.getDay() === 6;
     const isHoliday = dayType === 'holiday';
     const isMandatory = dayType === 'mandatory-working';
-    const longLabel = d.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'short'});
+    const longLabel = jtDateFmt(d,{weekday:'long',day:'numeric',month:'short'});
 
     let badgePill = '<span class="pd-pill pill-space" aria-hidden="true">·</span>';
     if(isHoliday)        badgePill = '<span class="pd-pill pill-holiday">Holiday</span>';
@@ -1536,7 +1641,7 @@ function renderPlanning() {
       <div class="plan-day-hdr">
         <span class="pd-dow">${DAY_ABB[d.getDay()]}</span>
         <span class="pd-num">${d.getDate()}</span>
-        <span class="pd-mon">${d.toLocaleDateString('en-GB',{month:'short'})}</span>
+        <span class="pd-mon">${jtDateFmt(d,{month:'short'})}</span>
         ${badgePill}
       </div>
     </th>`;
@@ -1582,7 +1687,7 @@ function renderPlanning() {
       else if(dayTypeForPerson==='comp-working')    cellCls = 'pc-comp';
 
       const jobsOnDay = getJobsForPersonOnDate(person.name, ds);
-      const cellLabel = `${person.name}, ${d.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'short'})}: ${!isPersonWorking ? (dayTypeForPerson==='holiday'?'holiday':dayTypeForPerson==='person-holiday'?'on leave':'off') : jobsOnDay.length ? jobsOnDay.length+' job'+(jobsOnDay.length>1?'s':'') : 'free'}. Set day status`;
+      const cellLabel = `${person.name}, ${jtDateFmt(d,{weekday:'long',day:'numeric',month:'short'})}: ${!isPersonWorking ? (dayTypeForPerson==='holiday'?'holiday':dayTypeForPerson==='person-holiday'?'on leave':'off') : jobsOnDay.length ? jobsOnDay.length+' job'+(jobsOnDay.length>1?'s':'') : 'free'}. Set day status`;
 
       const cap = !isPersonWorking ? '' : jobsOnDay.length === 0 ? ' cap-free' : jobsOnDay.length === 1 ? ' cap-booked' : ' cap-over';
       html += `<td class="pc ${cellCls}${cap}" data-ds="${ds}" data-person="${esc(person.name)}" onclick="handleDayCellClick(event,'${ds}',${jsArg(person.name)})" tabindex="0" data-kbd-click aria-label="${esc(cellLabel)}${jobsOnDay.length>1?' (overbooked)':''}">`;
@@ -3646,9 +3751,10 @@ function getReportJobs() {
   });
 }
 
+const _FMT_CUR = {minimumFractionDigits:0, maximumFractionDigits:2};
 function fmtCurrency(v) {
   if(v===null||v===undefined||v==='') return '—';
-  return '₹' + Number(v).toLocaleString('en-IN', {minimumFractionDigits:0, maximumFractionDigits:2});
+  return '₹' + jtNumFmt(Number(v), _FMT_CUR);
 }
 function fmtMH(v) {
   if(!v && v!==0) return '—';

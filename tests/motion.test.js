@@ -45,6 +45,13 @@ let fail = 0; const ok = (n, c, x) => { console.log(c ? '✓' : '✗', n, x ?? '
 
   // 6b in-place update far down the list: no rebuild, no scroll jump, bar glides
   await p.fill('#jobSearch', ''); await p.waitForTimeout(600);
+  // Rows load as you scroll: scroll down until more than the first batch is on the page
+  const rows0 = await p.evaluate(() => document.querySelectorAll('#jobsBody .jrow').length);
+  for(let k = 0; k < 10 && await p.evaluate(() => document.querySelectorAll('#jobsBody .jrow').length) < 90; k++) {
+    await p.evaluate(() => { const c = document.getElementById('contentScroll'); c.scrollTop = c.scrollHeight; }); await p.waitForTimeout(250);
+  }
+  const rows1 = await p.evaluate(() => document.querySelectorAll('#jobsBody .jrow').length);
+  ok(`long list: first batch only (${rows0} rows), more load on scroll (${rows1})`, rows0 <= 40 && rows1 > rows0);
   const far = await p.evaluate(() => { const rows = [...document.querySelectorAll('#jobsBody .jrow')]; const r = rows.slice(45).find(r => { const j = JT.jobs.find(x => 'jcard-' + x.id === r.id); return j && !['complete','cancelled','rework completed'].includes(j.status) && (j.completionPercentage || 0) < 40; }); r.scrollIntoView({ block: 'center' }); rows[3].dataset.keep = '1'; return +r.id.slice(6); });
   await p.waitForTimeout(300);
   const st0 = await p.evaluate(() => document.getElementById('contentScroll').scrollTop);

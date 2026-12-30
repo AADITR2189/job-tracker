@@ -73,7 +73,8 @@ const jtSync = (() => {
     };
   });
   const baseGet = () => idb('readonly', s => s.get('base:' + S.user.uid)).catch(() => null);
-  const baseSet = d => idb('readwrite', s => s.put(JSON.stringify(d), 'base:' + S.user.uid)).catch(() => {});
+  const baseSetStr = str => idb('readwrite', s => s.put(str, 'base:' + S.user.uid)).catch(() => {});
+  const baseSet = d => baseSetStr(JSON.stringify(d));
 
   /* ── 3-way merge (base = last synced, local = this device, remote = cloud) ── */
   function mergeList(base, local, remote) {
@@ -167,23 +168,27 @@ const jtSync = (() => {
     setStatus('syncing');
     const counterAtStart = S.changeCounter;
     try {
-      const base = opts.force ? null : JSON.parse((await baseGet()) || 'null');
+      // The last synced copy is kept as text: compared as text, and only parsed when a merge needs it
+      const baseStr = opts.force ? null : ((await baseGet()) || null);
+      let baseObj;
+      const getBase = () => baseObj !== undefined ? baseObj : (baseObj = JSON.parse(baseStr || 'null'));
       const baseRev = getRev();
       let result = null;
       await S.fb.runTransaction(S.db, async tx => {
         const metaSnap = await tx.get(metaRef());
         const meta = metaSnap.exists() ? metaSnap.data() : null;
         let data = canon(JT);
+        let json = JSON.stringify(data);    // taken now, so later edits are not counted as uploaded
         let merged = false;
         if(meta && !opts.force && meta.rev !== baseRev) {
           const remote = await readRemote(meta, r => tx.get(r));
-          data = merge(base, data, remote);
+          data = merge(getBase(), JSON.parse(json), remote);
+          json = JSON.stringify(data);
           merged = true;
-        } else if(meta && !opts.force && base && same(data, base)) {
-          result = { rev: meta.rev, data, merged: false };   // nothing new to upload
+        } else if(meta && !opts.force && baseStr && json === baseStr) {
+          result = { rev: meta.rev, json, merged: false };   // nothing new to upload
           return;
         }
-        const json = JSON.stringify(data);
         const parts = split(json);
         const rev = (meta ? meta.rev : 0) + 1;
         parts.forEach((d, i) => tx.set(chunkRef(i), { d, rev }));
@@ -193,9 +198,9 @@ const jtSync = (() => {
           jobs: data.jobs.length, persons: data.persons.length,
           device: deviceId, deviceName, updatedAt: S.fb.serverTimestamp()
         });
-        result = { rev, data, merged };
+        result = { rev, json, data: merged ? data : null, merged };
       });
-      await baseSet(result.data);
+      if(result.json !== baseStr) await baseSetStr(result.json);
       ls.set(revKey(), String(result.rev));
       if(S.changeCounter === counterAtStart) {
         ls.del(dirtyKey());
